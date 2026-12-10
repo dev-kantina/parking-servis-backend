@@ -480,7 +480,7 @@ export class WorkOrderService {
     }
 
     const gps = data.gpsLatitude !== undefined && data.gpsLongitude !== undefined
-      ? ` (GPS pri prijavi: ${data.gpsLatitude.toFixed(6)}, ${data.gpsLongitude.toFixed(6)})`
+      ? ` (GPS koordinate pri prijavi: ${data.gpsLatitude.toFixed(6)}, ${data.gpsLongitude.toFixed(6)})`
       : '';
 
     // Radnik je i prijavio i izvršilac, a mjerenje vremena počinje odmah
