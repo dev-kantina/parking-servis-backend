@@ -4,6 +4,7 @@ import { exportService } from '../services/exportService';
 import { subDays } from 'date-fns';
 import { getBusinessToday, getBusinessDayBounds, getBusinessMonthBounds } from '../utils/timezone';
 import { parseWorkOrderType } from '../utils/workOrderType';
+import { getWorkHours } from '../services/workHoursService';
 
 function getDateRange(query: Request['query']) {
   const { period, startDate, endDate } = query;
@@ -104,6 +105,23 @@ export class AnalyticsController {
     } catch (error) {
       console.error('Live status error:', error);
       res.status(500).json({ success: false, error: 'Failed to fetch live status' });
+    }
+  }
+
+  async getWorkHours(req: Request, res: Response) {
+    try {
+      const today = getBusinessToday();
+      const year = Number(req.query.year ?? today.slice(0, 4));
+      const month = Number(req.query.month ?? today.slice(5, 7));
+      if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12 || year < 2020 || year > 2100) {
+        res.status(400).json({ success: false, error: 'Neispravan mjesec' });
+        return;
+      }
+      const rows = await getWorkHours(year, month);
+      res.json({ success: true, data: rows });
+    } catch (error) {
+      console.error('Work hours error:', error);
+      res.status(500).json({ success: false, error: 'Failed to fetch work hours' });
     }
   }
 }

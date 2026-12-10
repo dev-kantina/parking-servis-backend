@@ -17,5 +17,6 @@ router.get('/dashboard', analyticsController.getDashboardStats);
 router.get('/workers', analyticsController.getWorkerPerformance);
 router.get('/trends', analyticsController.getTrends);
 router.get('/export', analyticsController.exportData);
+router.get('/work-hours', analyticsController.getWorkHours);
 
 export default router;
