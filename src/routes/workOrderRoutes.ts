@@ -168,6 +168,36 @@ router.post(
   workOrderController.create.bind(workOrderController),
 )
 
+// POST /api/work-orders/extraordinary - Radnik prijavljuje vanredan nalog i odmah počinje rad
+router.post(
+  '/extraordinary',
+  authorize(Role.WORKER),
+  [
+    body('categoryId').isUUID().withMessage('Kategorija je obavezna'),
+    body('description')
+      .trim()
+      .isLength({ min: 4 })
+      .withMessage('Opis mora imati najmanje 4 karaktera'),
+    body('location').optional().isString(),
+    body('latitude')
+      .optional()
+      .isFloat({ min: -90, max: 90 })
+      .withMessage('Geografska širina mora biti između -90 i 90'),
+    body('longitude')
+      .optional()
+      .isFloat({ min: -180, max: 180 })
+      .withMessage('Geografska dužina mora biti između -180 i 180'),
+    body('gpsLatitude').optional().isFloat({ min: -90, max: 90 }).toFloat(),
+    body('gpsLongitude').optional().isFloat({ min: -180, max: 180 }).toFloat(),
+    body('priority')
+      .optional()
+      .isIn(['LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+      .withMessage('Prioritet mora biti LOW, MEDIUM, HIGH ili URGENT'),
+    validate,
+  ],
+  workOrderController.createExtraordinary.bind(workOrderController),
+)
+
 // PUT /api/work-orders/:id - Ažuriranje naloga
 router.put(
   '/:id',
@@ -226,9 +256,12 @@ router.patch(
         'COMPLETED',
         'CANCELLED',
         'DECLINED',
+        'PENDING_VALIDATION',
+        'VALIDATED',
+        'REJECTED',
       ])
       .withMessage(
-        'Status mora biti NEW, ACCEPTED, IN_PROGRESS, ON_HOLD, COMPLETED, CANCELLED ili DECLINED',
+        'Status mora biti NEW, ACCEPTED, IN_PROGRESS, ON_HOLD, COMPLETED, CANCELLED, DECLINED, PENDING_VALIDATION, VALIDATED ili REJECTED',
       ),
     body('note')
       .optional()

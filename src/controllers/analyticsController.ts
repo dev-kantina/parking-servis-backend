@@ -3,6 +3,7 @@ import { analyticsService } from '../services/analyticsService';
 import { exportService } from '../services/exportService';
 import { subDays } from 'date-fns';
 import { getBusinessToday, getBusinessDayBounds, getBusinessMonthBounds } from '../utils/timezone';
+import { parseWorkOrderType } from '../utils/workOrderType';
 
 function getDateRange(query: Request['query']) {
   const { period, startDate, endDate } = query;
@@ -48,7 +49,7 @@ export class AnalyticsController {
   async getDashboardStats(req: Request, res: Response) {
     try {
       const range = getDateRange(req.query);
-      const workOrderType = req.query.workOrderType as 'all' | 'standard' | 'regular' | undefined;
+      const workOrderType = parseWorkOrderType(req.query.workOrderType);
       const stats = await analyticsService.getDashboardStats(range, workOrderType);
       res.json(stats);
     } catch (error) {
@@ -60,7 +61,7 @@ export class AnalyticsController {
   async getWorkerPerformance(req: Request, res: Response) {
     try {
       const range = getDateRange(req.query);
-      const workOrderType = req.query.workOrderType as 'all' | 'standard' | 'regular' | undefined;
+      const workOrderType = parseWorkOrderType(req.query.workOrderType);
       const performance = await analyticsService.getWorkerPerformance(range, workOrderType);
       res.json(performance);
     } catch (error) {
@@ -97,7 +98,7 @@ export class AnalyticsController {
 
   async getLiveStatus(req: Request, res: Response) {
     try {
-      const workOrderType = req.query.workOrderType as 'all' | 'standard' | 'regular' | undefined;
+      const workOrderType = parseWorkOrderType(req.query.workOrderType);
       const liveStatus = await analyticsService.getLiveStatus(workOrderType);
       res.json({ success: true, data: liveStatus });
     } catch (error) {

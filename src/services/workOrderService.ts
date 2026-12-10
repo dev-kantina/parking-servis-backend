@@ -3,7 +3,9 @@ import { ApiError } from '../utils/ApiError';
 import notificationService from './notificationService';
 import { WorkOrderStatus, WorkOrderPriority, Role } from '../../generated/prisma';
 import { getBusinessMonthBounds, getBusinessDayBounds, getBusinessToday, formatBusinessDate, eachDayInRange } from '../utils/timezone';
-import { STATUS_LABELS } from '../constants';
+import { STATUS_LABELS, CLOSED_STATUSES } from '../constants';
+import { WorkOrderType, workOrderTypeWhere } from '../utils/workOrderType';
+import { getWorkedMinutes } from '../utils/workTime';
 
 export interface WorkOrderEquipmentInput {
   equipmentId: string;
@@ -22,6 +24,18 @@ export interface CreateWorkOrderDto {
   resources?: string;
   assignedToIds?: string[];
   equipment?: WorkOrderEquipmentInput[];
+}
+
+export interface CreateExtraordinaryWorkOrderDto {
+  categoryId: string;
+  description: string;
+  location?: string;
+  latitude?: number;
+  longitude?: number;
+  // Očitavanje GPS-a telefona u trenutku prijave, i kad radnik ručno pomjeri lokaciju
+  gpsLatitude?: number;
+  gpsLongitude?: number;
+  priority?: WorkOrderPriority;
 }
 
 export interface UpdateWorkOrderDto {
@@ -49,7 +63,7 @@ export interface WorkOrderFilters {
   scheduledDate?: string; // exact day filter (YYYY-MM-DD)
   deadlineBefore?: Date;
   deadlineAfter?: Date;
-  workOrderType?: 'all' | 'standard' | 'regular';
+  workOrderType?: WorkOrderType;
   shiftId?: string;
 }
 
@@ -82,7 +96,35 @@ const WORKER_STATUS_TRANSITIONS: Record<WorkOrderStatus, WorkOrderStatus[]> = {
   [WorkOrderStatus.COMPLETED]: [],
   [WorkOrderStatus.CANCELLED]: [],
   [WorkOrderStatus.DECLINED]: [],
+  [WorkOrderStatus.PENDING_VALIDATION]: [],
+  [WorkOrderStatus.VALIDATED]: [],
+  [WorkOrderStatus.REJECTED]: [],
 };
+
+// Vanredni nalog: radnik ga ne zatvara sam, nego ga šalje na potvrdu
+const WORKER_EXTRAORDINARY_TRANSITIONS: Partial<Record<WorkOrderStatus, WorkOrderStatus[]>> = {
+  [WorkOrderStatus.IN_PROGRESS]: [WorkOrderStatus.ON_HOLD, WorkOrderStatus.PENDING_VALIDATION],
+  [WorkOrderStatus.ON_HOLD]: [WorkOrderStatus.IN_PROGRESS],
+};
+
+const EXTRAORDINARY_STATUSES = [
+  WorkOrderStatus.IN_PROGRESS,
+  WorkOrderStatus.ON_HOLD,
+  WorkOrderStatus.PENDING_VALIDATION,
+  WorkOrderStatus.VALIDATED,
+  WorkOrderStatus.REJECTED,
+  WorkOrderStatus.CANCELLED,
+];
+
+// Prelazi za koje je komentar obavezan na vanrednom nalogu
+const EXTRAORDINARY_NOTE_REQUIRED: WorkOrderStatus[] = [
+  WorkOrderStatus.PENDING_VALIDATION,
+  WorkOrderStatus.REJECTED,
+  WorkOrderStatus.CANCELLED,
+];
+
+// Ko prima obavještenja o nalozima i potvrđuje vanredne naloge
+const MONITORING_ROLES: Role[] = [Role.ADMINISTRATOR, Role.MANAGER, Role.TECHNICAL_SUPPORT];
 
 // Admin/Manager može mijenjati status u bilo koji drugi status
 const ALL_STATUSES = [
@@ -96,12 +138,12 @@ const ALL_STATUSES = [
 ];
 
 // Funkcija za dobijanje dozvoljenih prelaza na osnovu uloge
-const getStatusTransitions = (status: WorkOrderStatus, role: Role): WorkOrderStatus[] => {
-  if (role === Role.ADMINISTRATOR || role === Role.MANAGER || role === Role.TECHNICAL_SUPPORT) {
+const getStatusTransitions = (status: WorkOrderStatus, role: Role, isExtraordinary: boolean): WorkOrderStatus[] => {
+  if (MONITORING_ROLES.includes(role)) {
     // Admin/Manager može mijenjati u bilo koji status osim trenutnog
-    return ALL_STATUSES.filter(s => s !== status);
+    return (isExtraordinary ? EXTRAORDINARY_STATUSES : ALL_STATUSES).filter(s => s !== status);
   }
-  return WORKER_STATUS_TRANSITIONS[status];
+  return isExtraordinary ? WORKER_EXTRAORDINARY_TRANSITIONS[status] ?? [] : WORKER_STATUS_TRANSITIONS[status];
 };
 
 export class WorkOrderService {
@@ -203,11 +245,7 @@ export class WorkOrderService {
       }
     }
 
-    if (filters.workOrderType === 'standard') {
-      where.standardId = { not: null };
-    } else if (filters.workOrderType === 'regular') {
-      where.standardId = null;
-    }
+    Object.assign(where, workOrderTypeWhere(filters.workOrderType));
 
     const [workOrders, total] = await Promise.all([
       prisma.workOrder.findMany({
@@ -257,8 +295,12 @@ export class WorkOrderService {
           },
         },
         ...assignmentsInclude,
+        category: true,
         statusHistory: {
           orderBy: { createdAt: 'desc' },
+          include: {
+            changedBy: { select: { id: true, firstName: true, lastName: true } },
+          },
         },
         comments: {
           orderBy: { createdAt: 'desc' },
@@ -296,7 +338,7 @@ export class WorkOrderService {
       throw ApiError.forbidden('Nemate dozvolu za pristup ovom radnom nalogu');
     }
 
-    return workOrder;
+    return { ...workOrder, workedMinutes: getWorkedMinutes(workOrder.statusHistory) };
   }
 
   async create(data: CreateWorkOrderDto, createdById: string) {
@@ -348,6 +390,7 @@ export class WorkOrderService {
             oldStatus: null,
             newStatus: WorkOrderStatus.NEW,
             note: 'Radni nalog kreiran',
+            changedById: createdById,
           },
         },
         ...(data.assignedToIds && data.assignedToIds.length > 0 && {
@@ -405,7 +448,7 @@ export class WorkOrderService {
     const excludeIds = [createdById, ...(data.assignedToIds ?? [])].filter(Boolean) as string[];
     const monitoringUsers = await prisma.user.findMany({
       where: {
-        role: { in: [Role.ADMINISTRATOR, Role.MANAGER, Role.TECHNICAL_SUPPORT] },
+        role: { in: MONITORING_ROLES },
         isActive: true,
         id: { notIn: excludeIds },
       },
@@ -420,6 +463,78 @@ export class WorkOrderService {
         message: `Kreiran je novi radni nalog: ${workOrder.title}`,
         workOrderId: workOrder.id,
         sentById: createdById,
+      }).catch((err) => {
+        console.error('[WORK_ORDER] Failed to notify monitoring user:', user.id, err);
+      });
+    }
+
+    return workOrder;
+  }
+
+  async createExtraordinary(data: CreateExtraordinaryWorkOrderDto, userId: string) {
+    const category = await prisma.extraordinaryCategory.findFirst({
+      where: { id: data.categoryId, isActive: true },
+    });
+    if (!category) {
+      throw ApiError.badRequest('Kategorija nije pronađena ili nije aktivna');
+    }
+
+    const gps = data.gpsLatitude !== undefined && data.gpsLongitude !== undefined
+      ? ` (GPS pri prijavi: ${data.gpsLatitude.toFixed(6)}, ${data.gpsLongitude.toFixed(6)})`
+      : '';
+
+    // Radnik je i prijavio i izvršilac, a mjerenje vremena počinje odmah
+    const workOrder = await prisma.workOrder.create({
+      data: {
+        title: category.name,
+        description: data.description,
+        location: data.location,
+        latitude: data.latitude,
+        longitude: data.longitude,
+        priority: data.priority || WorkOrderPriority.MEDIUM,
+        status: WorkOrderStatus.IN_PROGRESS,
+        scheduledDate: new Date(),
+        isExtraordinary: true,
+        categoryId: category.id,
+        createdById: userId,
+        assignments: { create: [{ userId }] },
+        statusHistory: {
+          create: {
+            oldStatus: null,
+            newStatus: WorkOrderStatus.IN_PROGRESS,
+            note: `Vanredan nalog prijavljen i rad započet${gps}`,
+            changedById: userId,
+          },
+        },
+      },
+      include: {
+        createdBy: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+          },
+        },
+        ...assignmentsInclude,
+      },
+    });
+
+    const reporter = `${workOrder.createdBy.firstName} ${workOrder.createdBy.lastName}`;
+    const where = data.location ? ` na lokaciji ${data.location}` : '';
+    const monitoringUsers = await prisma.user.findMany({
+      where: { role: { in: MONITORING_ROLES }, isActive: true, id: { not: userId } },
+      select: { id: true },
+    });
+
+    for (const user of monitoringUsers) {
+      notificationService.create({
+        userId: user.id,
+        type: 'EXTRAORDINARY_WORK_ORDER',
+        title: 'Vanredan nalog',
+        message: `Radnik ${reporter} je prijavio vanredan nalog ${category.name}${where}.`,
+        workOrderId: workOrder.id,
+        sentById: userId,
       }).catch((err) => {
         console.error('[WORK_ORDER] Failed to notify monitoring user:', user.id, err);
       });
@@ -453,7 +568,7 @@ export class WorkOrderService {
     }
 
     // Završeni, otkazani i odbijeni nalozi se ne mogu uređivati
-    if (([WorkOrderStatus.COMPLETED, WorkOrderStatus.CANCELLED, WorkOrderStatus.DECLINED] as WorkOrderStatus[]).includes(currentWorkOrder.status)) {
+    if (CLOSED_STATUSES.includes(currentWorkOrder.status)) {
       throw ApiError.badRequest('Završeni, otkazani ili odbijeni nalozi se ne mogu uređivati');
     }
 
@@ -587,23 +702,28 @@ export class WorkOrderService {
     }
 
     // Provjera validnog prelaza statusa na osnovu uloge korisnika
-    const allowedTransitions = getStatusTransitions(workOrder.status, userRole);
+    const allowedTransitions = getStatusTransitions(workOrder.status, userRole, workOrder.isExtraordinary);
     if (!allowedTransitions.includes(newStatus)) {
       throw ApiError.badRequest(
         `Nije moguć prelaz iz statusa "${workOrder.status}" u status "${newStatus}"`
       );
     }
 
+    if (workOrder.isExtraordinary && EXTRAORDINARY_NOTE_REQUIRED.includes(newStatus) && !note?.trim()) {
+      throw ApiError.badRequest('Komentar je obavezan');
+    }
+
     const updatedWorkOrder = await prisma.workOrder.update({
       where: { id },
       data: {
         status: newStatus,
-        ...(newStatus === WorkOrderStatus.COMPLETED && { completedAt: new Date() }),
+        ...((newStatus === WorkOrderStatus.COMPLETED || newStatus === WorkOrderStatus.PENDING_VALIDATION) && { completedAt: new Date() }),
         statusHistory: {
           create: {
             oldStatus: workOrder.status,
             newStatus,
             note,
+            changedById: userId,
           },
         },
       },
@@ -645,7 +765,7 @@ export class WorkOrderService {
     // except the one who made the change and the creator who was already notified
     const monitoringUsers = await prisma.user.findMany({
       where: {
-        role: { in: [Role.ADMINISTRATOR, Role.MANAGER, Role.TECHNICAL_SUPPORT] },
+        role: { in: MONITORING_ROLES },
         isActive: true,
         id: {
           notIn: [userId, updatedWorkOrder.createdById].filter(Boolean) as string[],
@@ -737,11 +857,7 @@ export class WorkOrderService {
       ];
     }
 
-    if (filters.workOrderType === 'standard') {
-      where.standardId = { not: null };
-    } else if (filters.workOrderType === 'regular') {
-      where.standardId = null;
-    }
+    Object.assign(where, workOrderTypeWhere(filters.workOrderType));
 
     const { start: todayStart, end: todayEnd } = getBusinessDayBounds(getBusinessToday());
 
@@ -848,7 +964,7 @@ export class WorkOrderService {
             lte: new Date(Date.now() + 24 * 60 * 60 * 1000),
           },
           status: {
-            notIn: [WorkOrderStatus.COMPLETED, WorkOrderStatus.CANCELLED, WorkOrderStatus.DECLINED],
+            notIn: CLOSED_STATUSES,
           },
         },
       }),
@@ -894,14 +1010,10 @@ export class WorkOrderService {
     };
   }
 
-  async getCalendarData(year: number, month: number, workerId?: string, workOrderType?: 'all' | 'standard' | 'regular') {
+  async getCalendarData(year: number, month: number, workerId?: string, workOrderType?: WorkOrderType) {
     const { start: monthStart, end: monthEnd } = getBusinessMonthBounds(year, month);
 
-    const workOrderTypeFilter = workOrderType === 'standard'
-      ? [{ standardId: { not: null } }]
-      : workOrderType === 'regular'
-        ? [{ standardId: null }]
-        : [];
+    const workOrderTypeFilter = [workOrderTypeWhere(workOrderType)];
 
     const workOrders = await prisma.workOrder.findMany({
       where: {
@@ -1050,14 +1162,10 @@ export class WorkOrderService {
     };
   }
 
-  async getDayDetails(date: string, workerId?: string, workOrderType?: 'all' | 'standard' | 'regular') {
+  async getDayDetails(date: string, workerId?: string, workOrderType?: WorkOrderType) {
     const { start: dayStart, end: dayEnd } = getBusinessDayBounds(date);
 
-    const workOrderTypeFilter = workOrderType === 'standard'
-      ? [{ standardId: { not: null } }]
-      : workOrderType === 'regular'
-        ? [{ standardId: null }]
-        : [];
+    const workOrderTypeFilter = [workOrderTypeWhere(workOrderType)];
 
     // Get work orders active on this day
     const workOrders = await prisma.workOrder.findMany({

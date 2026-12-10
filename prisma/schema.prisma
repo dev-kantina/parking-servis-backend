@@ -34,6 +34,9 @@ enum WorkOrderStatus {
   COMPLETED
   CANCELLED
   DECLINED
+  PENDING_VALIDATION // vanredni nalog: rad završen, čeka potvrdu
+  VALIDATED          // vanredni nalog: potvrđen, ulazi u evidenciju rada
+  REJECTED           // vanredni nalog: nije validan, ne računa se
 }
 
 enum DayOfWeek {
@@ -78,6 +81,7 @@ model User {
   assignedStandards    Standard[]      @relation("StandardDefaultAssignedTo")
   pushSubscriptions    PushSubscription[]
   equipmentQuantityLogs EquipmentQuantityLog[]
+  statusChanges        WorkOrderStatusHistory[] @relation("StatusChangedBy")
 
   @@map("users")
 }
@@ -101,6 +105,11 @@ model WorkOrder {
   standardId  String?
   standard    Standard?           @relation(fields: [standardId], references: [id], onDelete: SetNull)
 
+  // Vanredan nalog: radnik ga sam prijavi, a validator ga potvrdi
+  isExtraordinary Boolean                @default(false)
+  categoryId      String?
+  category        ExtraordinaryCategory? @relation(fields: [categoryId], references: [id])
+
   createdAt   DateTime            @default(now())
   updatedAt   DateTime            @updatedAt
   completedAt DateTime?
@@ -119,7 +128,19 @@ model WorkOrder {
   @@index([scheduledDate])
   @@index([deadline])
   @@index([standardId])
+  @@index([isExtraordinary])
   @@map("work_orders")
+}
+
+model ExtraordinaryCategory {
+  id         String      @id @default(uuid())
+  name       String      @unique
+  isActive   Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  workOrders WorkOrder[]
+
+  @@map("extraordinary_categories")
 }
 
 model WorkOrderAssignment {
@@ -144,6 +165,9 @@ model WorkOrderStatusHistory {
   oldStatus    WorkOrderStatus?
   newStatus    WorkOrderStatus
   note         String?
+
+  changedById  String?
+  changedBy    User?           @relation("StatusChangedBy", fields: [changedById], references: [id])
 
   createdAt    DateTime        @default(now())
 

@@ -10,19 +10,14 @@ import {
 } from '../../generated/prisma'
 import prisma from '../config/database'
 import { getBusinessToday, getBusinessDayBounds, formatBusinessDate } from '../utils/timezone'
+import { CLOSED_STATUSES } from '../constants'
+import { WorkOrderType, workOrderTypeWhere as buildWorkOrderTypeFilter } from '../utils/workOrderType'
 
 interface DateRange {
   startDate: Date
   endDate: Date
 }
 
-type WorkOrderType = 'all' | 'standard' | 'regular'
-
-function buildWorkOrderTypeFilter(workOrderType?: WorkOrderType) {
-  if (workOrderType === 'standard') return { standardId: { not: null } }
-  if (workOrderType === 'regular') return { standardId: null }
-  return {}
-}
 
 export const analyticsService = {
   async getDashboardStats(range?: DateRange, workOrderType?: WorkOrderType) {
@@ -283,11 +278,7 @@ export const analyticsService = {
       where: {
         priority: { in: [WorkOrderPriority.URGENT, WorkOrderPriority.HIGH] },
         status: {
-          notIn: [
-            WorkOrderStatus.COMPLETED,
-            WorkOrderStatus.CANCELLED,
-            WorkOrderStatus.DECLINED,
-          ],
+          notIn: CLOSED_STATUSES,
         },
         ...woTypeFilter,
       },
@@ -319,11 +310,7 @@ export const analyticsService = {
       where: {
         deadline: { lt: now },
         status: {
-          notIn: [
-            WorkOrderStatus.COMPLETED,
-            WorkOrderStatus.CANCELLED,
-            WorkOrderStatus.DECLINED,
-          ],
+          notIn: CLOSED_STATUSES,
         },
         ...woTypeFilter,
       },
@@ -463,6 +450,9 @@ export const analyticsService = {
         COMPLETED: 0,
         CANCELLED: 0,
         DECLINED: 0,
+        PENDING_VALIDATION: 0,
+        VALIDATED: 0,
+        REJECTED: 0,
       }
     )
 
@@ -483,6 +473,9 @@ export const analyticsService = {
         completed: statusCounts.COMPLETED,
         cancelled: statusCounts.CANCELLED,
         declined: statusCounts.DECLINED,
+        pendingValidation: statusCounts.PENDING_VALIDATION,
+        validated: statusCounts.VALIDATED,
+        rejected: statusCounts.REJECTED,
         totalActive:
           statusCounts.NEW +
           statusCounts.ACCEPTED +

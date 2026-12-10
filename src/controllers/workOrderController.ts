@@ -4,6 +4,7 @@ import workOrderService, { CreateWorkOrderDto, UpdateWorkOrderDto, WorkOrderFilt
 import { ApiResponse } from '../types';
 import { WorkOrderStatus, WorkOrderPriority } from '../../generated/prisma';
 import { getBusinessDayBounds } from '../utils/timezone';
+import { parseWorkOrderType } from '../utils/workOrderType';
 
 export class WorkOrderController {
   async getAll(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
@@ -62,9 +63,7 @@ export class WorkOrderController {
         filters.deadlineAfter = start;
       }
 
-      if (workOrderType && ['standard', 'regular'].includes(workOrderType as string)) {
-        filters.workOrderType = workOrderType as 'standard' | 'regular';
-      }
+      filters.workOrderType = parseWorkOrderType(workOrderType);
 
       if (scheduledDate) {
         filters.scheduledDate = scheduledDate as string;
@@ -140,9 +139,7 @@ export class WorkOrderController {
         filters.search = search as string;
       }
 
-      if (workOrderType && ['standard', 'regular'].includes(workOrderType as string)) {
-        filters.workOrderType = workOrderType as 'standard' | 'regular';
-      }
+      filters.workOrderType = parseWorkOrderType(workOrderType);
 
       const result = await workOrderService.getMyOrders(req.user.id, filters, {
         page: parseInt(page as string, 10),
@@ -204,6 +201,30 @@ export class WorkOrderController {
       const response: ApiResponse = {
         success: true,
         message: 'Radni nalog uspješno kreiran',
+        data: workOrder,
+      };
+
+      res.status(201).json(response);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async createExtraordinary(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new Error('Korisnik nije autentifikovan');
+      }
+
+      const { categoryId, description, location, latitude, longitude, gpsLatitude, gpsLongitude, priority } = req.body;
+      const workOrder = await workOrderService.createExtraordinary(
+        { categoryId, description, location, latitude, longitude, gpsLatitude, gpsLongitude, priority },
+        req.user.id,
+      );
+
+      const response: ApiResponse = {
+        success: true,
+        message: 'Vanredan nalog prijavljen',
         data: workOrder,
       };
 
@@ -292,9 +313,7 @@ export class WorkOrderController {
       const calendarYear = year ? parseInt(year as string, 10) : now.getFullYear();
       const calendarMonth = month ? parseInt(month as string, 10) : now.getMonth() + 1;
 
-      const woType = workOrderType && ['standard', 'regular'].includes(workOrderType as string)
-        ? workOrderType as 'standard' | 'regular'
-        : undefined;
+      const woType = parseWorkOrderType(workOrderType);
 
       const data = await workOrderService.getCalendarData(
         calendarYear,
@@ -368,9 +387,7 @@ export class WorkOrderController {
         throw new Error('Datum je obavezan');
       }
 
-      const woType = workOrderType && ['standard', 'regular'].includes(workOrderType as string)
-        ? workOrderType as 'standard' | 'regular'
-        : undefined;
+      const woType = parseWorkOrderType(workOrderType);
 
       const data = await workOrderService.getDayDetails(date, workerId as string | undefined, woType);
 

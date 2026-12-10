@@ -16,6 +16,7 @@ interface PushPayload {
   title: string
   message: string
   url?: string
+  badgeCount?: number // broj nepročitanih, za oznaku na ikonici aplikacije
 }
 
 class PushSubscriptionService {

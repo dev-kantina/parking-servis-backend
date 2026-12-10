@@ -10,6 +10,7 @@ import authRoutes from './routes/authRoutes'
 import commentRoutes from './routes/commentRoutes'
 import equipmentRoutes from './routes/equipmentRoutes'
 import equipmentTypeRoutes from './routes/equipmentTypeRoutes'
+import extraordinaryCategoryRoutes from './routes/extraordinaryCategoryRoutes'
 import notificationRoutes from './routes/notificationRoutes'
 import pushSubscriptionRoutes from './routes/pushSubscriptionRoutes'
 import scheduleRoutes from './routes/scheduleRoutes'
@@ -85,6 +86,7 @@ app.use('/api/attachments', attachmentRoutes)
 app.use('/api/shifts', shiftRoutes)
 app.use('/api/schedules', scheduleRoutes)
 app.use('/api/equipment-types', equipmentTypeRoutes)
+app.use('/api/extraordinary-categories', extraordinaryCategoryRoutes)
 app.use('/api/equipment', equipmentRoutes)
 app.use('/api/standard-groups', standardGroupRoutes)
 app.use('/api/standards', standardRoutes)
