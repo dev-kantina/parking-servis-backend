@@ -118,6 +118,9 @@ export class NotificationService {
       case 'STATUS_CHANGE':
         await emailService.sendStatusChangeEmail(emailData)
         break
+      case 'EXTRAORDINARY_WORK_ORDER':
+        await emailService.sendExtraordinaryWorkOrderEmail(emailData, data.message)
+        break
       default:
         // No email for other notification types
         break
